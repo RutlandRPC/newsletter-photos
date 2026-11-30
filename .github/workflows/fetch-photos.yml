@@ -41,13 +41,21 @@ jobs:
             esac
             id=$(printf '%s' "$url" | sed -E 's#[?#].*##; s#/+$##; s#.*/##' | tr -cd 'A-Za-z0-9_-')
             [ -n "$id" ] || continue
-            case "$url" in
-              *download=1*) dl="$url" ;;
-              *\?*) dl="$url&download=1" ;;
-              *) dl="$url?download=1" ;;
-            esac
+            # SharePoint's download page serves "Anyone" links directly. The share link's own redirect
+            # often hangs on files over ~1 MB, so only fall back to it for unrecognised link shapes.
+            base="${url%%\?*}"
+            host=$(printf '%s' "$base" | grep -oE '^https://[^/]+')
+            site=$(printf '%s' "$base" | sed -nE 's#^https://[^/]+/:[a-z]:/s/([^/]+)/.*#/sites/\1#p; s#^https://[^/]+/:[a-z]:/g/personal/([^/]+)/.*#/personal/\1#p')
+            if [ -n "$site" ]; then
+              dl="$host$site/_layouts/15/download.aspx?share=$id"
+            else
+              case "$url" in
+                *download=1*) dl="$url" ;;
+                *\?*) dl="$url&download=1" ;;
+                *) dl="$url?download=1" ;;
+              esac
+            fi
             rm -f jar raw
-            # SharePoint sets a visitor cookie and then redirects to the file, so keep cookies
             info=$(curl -s -L --max-time 120 --max-redirs 10 -c jar -b jar -A "$UA" -o raw \
                    -w '%{content_type} %{url_effective}' "$dl" || true)
             if printf '%s' "$info" | grep -q '^image/' && convert "raw[0]" -auto-orient -background white -flatten \
