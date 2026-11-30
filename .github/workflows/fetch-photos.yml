@@ -10,6 +10,10 @@ on:
       links:
         description: JSON array of SharePoint/OneDrive photo links
         required: true
+      request:
+        description: One-time code from the script; written to status/last-run.txt so it knows these results are fresh
+        required: false
+        default: ""
 
 concurrency:
   group: fetch-photos
@@ -30,6 +34,7 @@ jobs:
       - name: Download and resize
         env:
           LINKS: ${{ inputs.links }}
+          REQUEST: ${{ inputs.request }}
         run: |
           mkdir -p photos status
           UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
@@ -75,6 +80,8 @@ jobs:
             fi
           done
           rm -f jar raw
+          # Always changes, so every run publishes and the script can tell its results are fresh
+          printf '%s\n' "$REQUEST" | tr -cd 'A-Za-z0-9\n' > status/last-run.txt
 
       - name: Publish
         run: |
