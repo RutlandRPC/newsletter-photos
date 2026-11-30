@@ -1,0 +1,79 @@
+name: Fetch newsletter photos
+
+# Started by the newsletter Office Script. Downloads SharePoint/OneDrive "Anyone" photo links,
+# shrinks them for email, and publishes them on GitHub Pages as photos/<share-id>.jpg.
+# Links it can't fetch get a reason in status/<share-id>.txt for the script to report.
+
+on:
+  workflow_dispatch:
+    inputs:
+      links:
+        description: JSON array of SharePoint/OneDrive photo links
+        required: true
+
+concurrency:
+  group: fetch-photos
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ImageMagick
+        run: command -v convert || (sudo apt-get update -q && sudo apt-get install -y -q imagemagick)
+
+      - name: Download and resize
+        env:
+          LINKS: ${{ inputs.links }}
+        run: |
+          mkdir -p photos status
+          UA="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36"
+          echo "$LINKS" | jq -r '.[]' | while read -r url; do
+            # Only RRPC's own SharePoint/OneDrive, so a leaked token can't host anything else
+            case "$url" in
+              https://rutlandrpc.sharepoint.com/*|https://rutlandrpc-my.sharepoint.com/*) ;;
+              *) echo "Skipping non-RRPC link"; continue ;;
+            esac
+            id=$(printf '%s' "$url" | sed -E 's#[?#].*##; s#/+$##; s#.*/##' | tr -cd 'A-Za-z0-9_-')
+            [ -n "$id" ] || continue
+            case "$url" in
+              *download=1*) dl="$url" ;;
+              *\?*) dl="$url&download=1" ;;
+              *) dl="$url?download=1" ;;
+            esac
+            rm -f jar raw
+            # SharePoint sets a visitor cookie and then redirects to the file, so keep cookies
+            info=$(curl -s -L --max-time 120 --max-redirs 10 -c jar -b jar -A "$UA" -o raw \
+                   -w '%{content_type} %{url_effective}' "$dl" || true)
+            if printf '%s' "$info" | grep -q '^image/' && convert "raw[0]" -auto-orient -background white -flatten \
+                 -resize '1200x>' -strip -quality 82 "photos/$id.jpg"; then
+              rm -f "status/$id.txt"
+              echo "OK   $id"
+            else
+              if printf '%s' "$info" | grep -q 'login.microsoftonline'; then
+                reason="needs sign-in (re-share as Anyone + Can view)"
+              elif [ ! -s raw ]; then
+                reason="SharePoint didn't send the file (timed out)"
+              else
+                reason="link isn't an image"
+              fi
+              echo "$reason" > "status/$id.txt"
+              echo "FAIL $id: $reason"
+            fi
+          done
+          rm -f jar raw
+
+      - name: Publish
+        run: |
+          git config user.name "newsletter-photos-bot"
+          git config user.email "newsletter-photos-bot@users.noreply.github.com"
+          git add photos status
+          if git diff --cached --quiet; then echo "Nothing new"; exit 0; fi
+          git commit -m "Update newsletter photos"
+          git pull --rebase -q
+          git push
